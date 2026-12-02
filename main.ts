@@ -3,7 +3,7 @@
 // learning, minimized reasons, VSIDS branching and Luby restarts.
 // Work is budgeted by counters (line-solve steps), never by the clock, so
 // two runs on the same set produce byte-identical output.
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const IN_DIR = process.env.MAKEFUN_INPUT_DIR ?? '/input';
@@ -208,7 +208,7 @@ function parsePuzzle(text) {
 }
 
 // ---------- CDCL solver ----------
-function solvePuzzle(p, budgetUnits, mode) {
+function solveCDCL(p, budgetUnits, mode) {
   const { W, H } = p;
   const N = W * H;
   const work = { units: 0 };
@@ -544,48 +544,220 @@ function verifyGrid(p, grid) {
   return true;
 }
 
-function main() {
-  const ids = readdirSync(IN_DIR).sort();
-  const puzzles = ids.map((id) => ({ id, p: parsePuzzle(readFileSync(join(IN_DIR, id, 'puzzle.txt'), 'utf8')) }));
-  // solve smallest first to bank points; budget split by remaining work
-  const order = puzzles.slice().sort((a, b) => a.p.W * a.p.H - b.p.W * b.p.H);
-  const TOTAL_BUDGET = 360000000; // line-solve work units across the set
-  let spent = 0;
-  const results = new Map();
-  for (let idx = 0; idx < order.length; idx++) {
-    const { id, p } = order[idx];
-    const remaining = order.length - idx;
-    const share = Math.floor((TOTAL_BUDGET - spent) / remaining);
-    const area = p.W * p.H;
-    let res;
-    if (area <= 2600) {
-      res = solvePuzzle(p, Math.max(share, 20000000), 'vsids');
-    } else {
-      res = solvePuzzle(p, Math.floor(share * 0.62), 'vsids');
-      spent += res.units;
-      if (!res.solved && spent < TOTAL_BUDGET) {
-        const res2 = solvePuzzle(p, Math.floor((TOTAL_BUDGET - spent) / remaining), 'row');
-        spent += res2.units;
-        if (res2.solved) res = res2;
-        results.set(id, res);
-        continue;
-      }
-    }
-    spent += res.units;
-    results.set(id, res);
-  }
-  for (const { id, p } of puzzles) {
-    const res = results.get(id);
-    const grid = res.grid;
-    const rowsOut = [];
-    for (let y = 0; y < p.H; y++) {
-      let row = '';
-      for (let x = 0; x < p.W; x++) row += grid[y * p.W + x] === 1 ? '#' : '.';
-      rowsOut.push(row);
-    }
-    mkdirSync(join(OUT_DIR, id), { recursive: true });
-    writeFileSync(join(OUT_DIR, id, 'solution.txt'), rowsOut.join('\n') + '\n');
-  }
-}
 
+// ---------- BP-guided search ----------
+function buildAuto(clue,n){
+  const m=clue.length; const Sidx=[],Fidx=[],Inidx=[]; let S=0;
+  for(let j=0;j<m;j++){Sidx.push(S++);Inidx.push([]);for(let k=1;k<clue[j];k++)Inidx[j].push(S++);Fidx.push(S++);}
+  const Sm=S++; const t0=new Int16Array(S).fill(-1),t1=new Int16Array(S).fill(-1);
+  for(let j=0;j<m;j++){t0[Sidx[j]]=Sidx[j];t1[Sidx[j]]=clue[j]===1?Fidx[j]:Inidx[j][0];
+    for(let k=1;k<clue[j];k++)t1[Inidx[j][k-1]]=(k+1===clue[j])?Fidx[j]:Inidx[j][k];
+    t0[Fidx[j]]=j+1<m?Sidx[j+1]:Sm;}
+  t0[Sm]=Sm; const accept=new Uint8Array(S);accept[Sm]=1;if(m>0)accept[Fidx[m-1]]=1;
+  const rev0=[],rev1=[]; for(let s2=0;s2<S;s2++){rev0.push([]);rev1.push([]);}
+  for(let s2=0;s2<S;s2++){if(t0[s2]>=0)rev0[t0[s2]].push(s2); if(t1[s2]>=0)rev1[t1[s2]].push(s2);}
+  return{S,t0,t1,rev0,rev1,start:m>0?Sidx[0]:Sm,accept,n,_F:new Float64Array((n+1)*S),_B:new Float64Array((n+1)*S),_out:new Float64Array(n),_mark:new Int32Array(S),_stamp:0,_lf:new Int16Array((n+1)*S),_lb:new Int16Array((n+1)*S),_lv:new Int16Array((n+1)*S),_cf:new Int16Array(n+1),_cb:new Int16Array(n+1),_cv:new Int16Array(n+1)};
+}
+const NEG=-1e18;
+function lse(a,b){if(a<=NEG/2)return b;if(b<=NEG/2)return a;const d=a-b;if(d>30)return a;if(d<-30)return b;return (d>0?a:b)+Math.log1p(Math.exp(d>0?-d:d));}
+function bpLine(A,w,fixed){
+  const{S,t0,t1,rev0,rev1,start,accept,n}=A;
+  const F=A._F,B=A._B,mark=A._mark;
+  const lf=A._lf,lb=A._lb,lv=A._lv; // Int16Array((n+1)*S) state lists
+  const cf=A._cf,cb=A._cb,cv=A._cv; // Int16Array(n+1) counts
+  lf[0]=start; cf[0]=1;
+  for(let i=0;i<n;i++){const fv=fixed[i]; const b=i*S,nb=(i+1)*S; A._stamp++; let cnt=0;
+    for(let k=0;k<cf[i];k++){const s2=lf[b+k];
+      if(fv!==1){const t=t0[s2]; if(t>=0&&mark[t]!==A._stamp){mark[t]=A._stamp;lf[nb+cnt++]=t;}}
+      if(fv!==0){const t=t1[s2]; if(t>=0&&mark[t]!==A._stamp){mark[t]=A._stamp;lf[nb+cnt++]=t;}}
+    }
+    if(!cnt)return false; cf[i+1]=cnt;}
+  let anyAcc=false; for(let k=0;k<cf[n];k++)if(accept[lf[n*S+k]])anyAcc=true; if(!anyAcc)return false;
+  let cntb=0; for(let s2=0;s2<S;s2++)if(accept[s2])lb[n*S+cntb++]=s2; cb[n]=cntb;
+  for(let i=n-1;i>=0;i--){const fv=fixed[i]; const b=i*S,nb=(i+1)*S; A._stamp++; let cnt=0;
+    for(let k=0;k<cb[i+1];k++){const s2=lb[nb+k];
+      if(fv!==1){const rv=rev0[s2]; for(let j=0;j<rv.length;j++){const p2=rv[j]; if(mark[p2]!==A._stamp){mark[p2]=A._stamp;lb[b+cnt++]=p2;}}}
+      if(fv!==0){const rv=rev1[s2]; for(let j=0;j<rv.length;j++){const p2=rv[j]; if(mark[p2]!==A._stamp){mark[p2]=A._stamp;lb[b+cnt++]=p2;}}}
+    }
+    cb[i]=cnt;}
+  for(let i=0;i<=n;i++){const b=i*S; A._stamp++; for(let k=0;k<cb[i];k++)mark[lb[b+k]]=A._stamp;
+    let cnt=0; for(let k=0;k<cf[i];k++){const s2=lf[b+k]; if(mark[s2]===A._stamp)lv[b+cnt++]=s2;}
+    if(!cnt)return false; cv[i]=cnt;}
+  F.fill(NEG); B.fill(NEG);
+  F[start]=0;
+  for(let i=0;i<n;i++){const b=i*S,nb=(i+1)*S,fv=fixed[i];
+    const lw0=fv===1?NEG:0, lw1=fv===0?NEG:(fv===1?0:w[i]);
+    for(let k=0;k<cv[i];k++){const s2=lv[b+k]; const fvv=F[b+s2]; if(fvv<=NEG/2)continue;
+      const n0=t0[s2]; if(n0>=0&&lw0>NEG/2)F[nb+n0]=lse(F[nb+n0],fvv+lw0);
+      const n1=t1[s2]; if(n1>=0&&lw1>NEG/2)F[nb+n1]=lse(F[nb+n1],fvv+lw1);}}
+  for(let k=0;k<cv[n];k++){const s2=lv[n*S+k]; if(accept[s2])B[n*S+s2]=0;}
+  for(let i=n-1;i>=0;i--){const b=i*S,nb=(i+1)*S,fv=fixed[i];
+    const lw0=fv===1?NEG:0, lw1=fv===0?NEG:(fv===1?0:w[i]);
+    for(let k=0;k<cv[i];k++){const s2=lv[b+k]; let best=NEG;
+      const n0=t0[s2]; if(n0>=0&&lw0>NEG/2)best=lse(best,lw0+B[nb+n0]);
+      const n1=t1[s2]; if(n1>=0&&lw1>NEG/2)best=lse(best,lw1+B[nb+n1]);
+      B[b+s2]=best;}}
+  if(B[start]<=NEG/2)return false;
+  const out=A._out;
+  for(let i=0;i<n;i++){const b=i*S,nb=(i+1)*S;let s0=NEG,s1=NEG;
+    for(let k=0;k<cv[i];k++){const s2=lv[b+k]; const fvv=F[b+s2]; if(fvv<=NEG/2)continue;
+      const n0=t0[s2]; if(n0>=0)s0=lse(s0,fvv+B[nb+n0]);
+      const n1=t1[s2]; if(n1>=0)s1=lse(s1,fvv+B[nb+n1]);}
+    out[i]=s1-s0;}
+  return true;
+}
+function solveBP(p,budgetUnits){
+  const{W,H}=p,N=W*H;
+  const rowA=p.rows.map(c=>buildAuto(c,W)),colA=p.cols.map(c=>buildAuto(c,H));
+  const rowL=p.rows.map(c=>buildLine(c,W)),colL=p.cols.map(c=>buildLine(c,H));
+  const out=new Int8Array(Math.max(W,H)); const dummyWork={units:0};
+  let bpOps=0,propOps=0;
+  const units=()=>bpOps+propOps*300;
+  function propagate(cells,seed,assigned){
+    const inQ=new Uint8Array(W+H);const q=[];
+    for(const li of seed)if(!inQ[li]){q.push(li);inQ[li]=1;}
+    let qi=0;
+    while(qi<q.length){const li=q[qi++];inQ[li]=0; propOps++;
+      if(li<H){if(!solveLine(rowL[li],cells,li*W,1,out,dummyWork))return false;
+        for(let x=0;x<W;x++){const id=li*W+x;if(cells[id]===2&&out[x]!==2){cells[id]=out[x];if(assigned)assigned.push(id);if(!inQ[H+x]){q.push(H+x);inQ[H+x]=1;}}}}
+      else{const x=li-H;if(!solveLine(colL[x],cells,x,W,out,dummyWork))return false;
+        for(let y=0;y<H;y++){const id=y*W+x;if(cells[id]===2&&out[y]!==2){cells[id]=out[y];if(assigned)assigned.push(id);if(!inQ[y]){q.push(y);inQ[y]=1;}}}}
+    }return true;}
+  const wRow=new Float64Array(W),wCol=new Float64Array(H);
+  const fixedRow=new Int8Array(W),fixedCol=new Int8Array(H);
+  function runBP(cells,mr,mc,dirtyR,dirtyC,opts){
+    for(let it=0;it<opts.iters;it++){
+      let anyDirty=false;
+      for(let y=0;y<H;y++){
+        if(!dirtyR[y])continue; dirtyR[y]=0; anyDirty=true;
+        for(let x=0;x<W;x++){wRow[x]=mc[y*W+x];fixedRow[x]=cells[y*W+x];}
+        bpOps+=W*rowA[y].S*3;
+        if(!bpLine(rowA[y],wRow,fixedRow))return false;
+        const o=rowA[y]._out;
+        for(let x=0;x<W;x++){const idx=y*W+x; if(cells[idx]!==2)continue; const nv=mr[idx]*(1-opts.damp)+o[x]*opts.damp; if(Math.abs(nv-mr[idx])>0.03)dirtyC[x]=1; mr[idx]=nv;}
+      }
+      for(let x=0;x<W;x++){
+        if(!dirtyC[x])continue; dirtyC[x]=0; anyDirty=true;
+        for(let y=0;y<H;y++){wCol[y]=mr[y*W+x];fixedCol[y]=cells[y*W+x];}
+        bpOps+=H*colA[x].S*3;
+        if(!bpLine(colA[x],wCol,fixedCol))return false;
+        const o=colA[x]._out;
+        for(let y=0;y<H;y++){const idx=y*W+x; if(cells[idx]!==2)continue; const nv=mc[idx]*(1-opts.damp)+o[y]*opts.damp; if(Math.abs(nv-mc[idx])>0.03)dirtyR[y]=1; mc[idx]=nv;}
+      }
+      if(!anyDirty)break;
+    }
+    return true;
+  }
+  const cells0=new Int8Array(N).fill(2); const all=[];for(let i=0;i<W+H;i++)all.push(i);
+  let bestGrid=Int8Array.from(cells0),bestAssigned=-1;
+  function noteBest(cells){let a=0;for(const c of cells)if(c!==2)a++; if(a>bestAssigned){bestAssigned=a;bestGrid=Int8Array.from(cells);} return a;}
+  if(!propagate(cells0,all,null))return{solved:false,grid:fallbackFill(p,cells0),units:units(),bestGrid,bestAssigned:0};
+  noteBest(cells0);
+  const cycles=[
+    {iters:15,qcap:512,damp:0.5,cap:0.55},
+    {iters:25,qcap:128,damp:0.5,cap:1.01},
+  ];
+  for(const opts of cycles){
+    const cycleCap=Math.floor(budgetUnits*opts.cap);
+    let rngState=(opts.shuffleSeed||0)>>>0;
+    function tryAssign(fr,v){
+      const copy=Int8Array.from(fr.cells); copy[fr.candCell]=v;
+      const assigned=[fr.candCell];
+      if(!propagate(copy,[(fr.candCell/W)|0,H+(fr.candCell%W)],assigned))return null;
+      noteBest(copy);
+      const dirtyR=Uint8Array.from(fr.dirtyR),dirtyC=Uint8Array.from(fr.dirtyC);
+      for(const id of assigned){dirtyR[(id/W)|0]=1;dirtyC[id%W]=1;}
+      return{cells:copy,mr:fr.mr,mc:fr.mc,dirtyR,dirtyC,queue:fr.queue.slice(),stage:0,candCell:-1,candVal:0};
+    }
+    const stack=[{cells:Int8Array.from(cells0),mr:new Float64Array(N),mc:new Float64Array(N),dirtyR:new Uint8Array(H).fill(1),dirtyC:new Uint8Array(W).fill(1),queue:null,stage:0,candCell:-1,candVal:0}];
+    while(stack.length){
+      if(units()>cycleCap)break;
+      const fr=stack[stack.length-1];
+      if(fr.stage===0){
+        let unk=0; for(const c of fr.cells)if(c===2)unk++;
+        if(unk===0)return{solved:true,grid:Int8Array.from(fr.cells),units:units(),bestGrid,bestAssigned:N};
+        if(!fr.queue||fr.queue.length===0){
+          fr.mr=Float64Array.from(fr.mr); fr.mc=Float64Array.from(fr.mc); fr.dirtyR=Uint8Array.from(fr.dirtyR); fr.dirtyC=Uint8Array.from(fr.dirtyC);
+          if(!runBP(fr.cells,fr.mr,fr.mc,fr.dirtyR,fr.dirtyC,opts)){stack.pop();continue;}
+          const q=[];
+          for(let i=0;i<N;i++){if(fr.cells[i]!==2)continue; const b=fr.mr[i]+fr.mc[i]; let conf=Math.abs(b); if(opts.shuffleSeed){rngState=(rngState*1664525+1013904223)>>>0; conf*=1+((rngState/4294967296)-0.5)*0.3;} q.push([conf,i,b>=0?1:0]);}
+          q.sort((a,b2)=>b2[0]-a[0]); fr.queue=q.slice(0,opts.qcap);
+          if(fr.queue.length===0){stack.pop();continue;}
+        }
+        let cand=null;
+        while(fr.queue.length){const c=fr.queue.shift(); if(fr.cells[c[1]]===2){cand=c;break;}}
+        if(!cand){fr.queue=null;continue;}
+        fr.candCell=cand[1]; fr.candVal=cand[2]; fr.stage=1;
+        const child=tryAssign(fr,fr.candVal);
+        if(child){stack.push(child);continue;}
+      }
+      if(fr.stage===1){
+        fr.stage=2;
+        const child=tryAssign(fr,1-fr.candVal);
+        if(child){stack.push(child);continue;}
+      }
+      stack.pop();
+    }
+    if(units()>budgetUnits)break;
+  }
+  return{solved:false,grid:fallbackFill(p,bestGrid),units:units(),bestGrid,bestAssigned};
+}
+function fallbackFill(p,cells){
+  const{W,H}=p,N=W*H;
+  const grid=Int8Array.from(cells);
+  const prob=new Float64Array(N);
+  const c0=new Float64Array(Math.max(W,H)),c1=new Float64Array(Math.max(W,H));
+  for(let y=0;y<H;y++){const A=buildAutoArr(p.rows[y],W); lineCellCounts(A,cells,y*W,1,c0,c1);
+    for(let x=0;x<W;x++){const t=c0[x]+c1[x]; prob[y*W+x]+=t>0?c1[x]/t:0.5;}}
+  for(let x=0;x<W;x++){const A=buildAutoArr(p.cols[x],H); lineCellCounts(A,cells,x,W,c0,c1);
+    for(let y=0;y<H;y++){const t=c0[y]+c1[y]; prob[y*W+x]+=t>0?c1[y]/t:0.5;}}
+  for(let i=0;i<N;i++)if(grid[i]===2)grid[i]=prob[i]>=1.0?1:0;
+  return grid;
+}
+function main(){
+  const inDir=IN_DIR,outDir=OUT_DIR;
+  const ids=readdirSync(inDir).filter(d=>existsSync(join(inDir,d,'puzzle.txt'))).sort();
+  const puzzles=ids.map(id=>({id,p:parsePuzzle(readFileSync(join(inDir,id,'puzzle.txt'),'utf8'))}));
+  const order=puzzles.slice().sort((a,b)=>(a.p.W*a.p.H)-(b.p.W*b.p.H));
+  const TOTAL=1400000000;
+  const weight=p=>{const a=p.W*p.H;return a*a;};
+  const results=new Map();
+  function writeOut(o){
+    const r=results.get(o.id); if(!r)return;
+    const grid=r.grid; const lines=[];
+    for(let y=0;y<o.p.H;y++){let line='';for(let x=0;x<o.p.W;x++)line+=grid[y*o.p.W+x]===1?'#':'.';lines.push(line);}
+    mkdirSync(join(outDir,o.id),{recursive:true});
+    writeFileSync(join(outDir,o.id,'solution.txt'),lines.join('\n')+'\n');
+  }
+  for(const o of puzzles){
+    const cells=new Int8Array(o.p.W*o.p.H).fill(2);
+    results.set(o.id,{solved:false,grid:fallbackFill(o.p,cells),bestGrid:cells,bestAssigned:0});
+    writeOut(o);
+  }
+  let totalUsed=0;
+  let wRemain=order.reduce((s2,o)=>s2+weight(o.p),0);
+  for(const o of order){
+    const w=weight(o.p);
+    const budget=Math.floor((TOTAL-totalUsed)*w/wRemain);
+    wRemain-=w;
+    const r=solveBP(o.p,budget);
+    totalUsed+=r.units;
+    const prev=results.get(o.id);
+    if(r.solved&&verifyGrid(o.p,r.grid)){results.set(o.id,{solved:true,grid:r.grid,bestGrid:r.bestGrid,bestAssigned:r.bestAssigned});writeOut(o);}
+    else if(r.bestAssigned>prev.bestAssigned){results.set(o.id,{solved:false,grid:r.grid,bestGrid:r.bestGrid,bestAssigned:r.bestAssigned});writeOut(o);}
+  }
+  const unsolved3=order.filter(o=>!results.get(o.id).solved);
+  if(unsolved3.length){
+    let pool3=(TOTAL-totalUsed)*0.43;
+    let wR=unsolved3.reduce((s2,o)=>s2+weight(o.p),0);
+    for(const o of unsolved3){
+      const w=weight(o.p);
+      const budget=Math.floor(pool3*w/wR);
+      const r=solveCDCL(o.p,budget,'vsids');
+      pool3-=r.units; wR-=w;
+      if(r.solved&&verifyGrid(o.p,r.grid)){results.set(o.id,{solved:true,grid:r.grid,bestGrid:r.grid,bestAssigned:o.p.W*o.p.H});writeOut(o);}
+    }
+  }
+  for(const o of puzzles)writeOut(o);
+}
 main();

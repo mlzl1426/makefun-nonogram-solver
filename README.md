@@ -5,10 +5,15 @@
 [![reward](https://make.fun/badge/nonogram-solver-01-run-20261202/mlzl1426/makefun-nonogram-solver/reward.svg)](https://make.fun/bounty/nonogram-solver-01-run-20261202?utm_source=github&utm_medium=readme&utm_campaign=nonogram-solver-01-run-20261202)
 
 A nonogram solver for make.fun's nonogram-solver-01 bounty. It answers every
-puzzle of a set in one run: complete line solving (each row and column solved
-exactly by automaton DP, intersected to a fixed point) inside a CDCL-style
-search with nogood learning, minimized conflict reasons, VSIDS branching and
-Luby restarts. Work is budgeted by line-solve step counters, never by the
+puzzle of a set in one run. The core is belief-propagation-guided search:
+each row and column is an automaton factor, BP messages between cells and
+line factors (computed by forward-backward DP over the run-length automaton)
+give per-cell log-odds, and a depth-first search branches on the most
+confident cells first, with complete line solving (automaton DP intersected
+to a fixed point) propagating every decision. Search restarts under a second
+BP parameter set if the first stalls, and a CDCL-style solver with nogood
+learning, minimized conflict reasons, VSIDS branching and Luby restarts is
+kept as a fallback. Work is budgeted by operation counters, never by the
 clock, so two runs on the same set produce byte-identical output. Puzzles are
 solved smallest-first so easy points are banked before the shared budget is
 spent on the large grids; a puzzle that exhausts its budget still emits a
