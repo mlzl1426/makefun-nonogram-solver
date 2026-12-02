@@ -559,9 +559,7 @@ function buildAuto(clue,n){
   return{S,t0,t1,rev0,rev1,start:m>0?Sidx[0]:Sm,accept,n,_F:new Float64Array((n+1)*S),_B:new Float64Array((n+1)*S),_out:new Float64Array(n),_mark:new Int32Array(S),_stamp:0,_lf:new Int16Array((n+1)*S),_lb:new Int16Array((n+1)*S),_lv:new Int16Array((n+1)*S),_cf:new Int16Array(n+1),_cb:new Int16Array(n+1),_cv:new Int16Array(n+1)};
 }
 const NEG=-1e18;
-const LSE_TAB=new Float64Array(30001);
-for(let i=0;i<=30000;i++)LSE_TAB[i]=Math.log1p(Math.exp(-i/1000));
-function lse(a,b){if(a<=NEG/2)return b;if(b<=NEG/2)return a;const d=a-b;if(d>30)return a;if(d<-30)return b;const ad=d>0?d:-d;const x=ad*1000;const i=x|0;const f=x-i;const c=LSE_TAB[i]+(LSE_TAB[i+1]-LSE_TAB[i])*f;return (d>0?a:b)+c;}
+function lse(a,b){if(a<=NEG/2)return b;if(b<=NEG/2)return a;const d=a-b;if(d>30)return a;if(d<-30)return b;return (d>0?a:b)+Math.log1p(Math.exp(d>0?-d:d));}
 function bpLine(A,w,fixed){
   const{S,t0,t1,rev0,rev1,start,accept,n}=A;
   const F=A._F,B=A._B,mark=A._mark;
@@ -768,10 +766,8 @@ function main(){
   }
   let totalUsed=0;
   const attempts=[
-    {iters:15,qcap:512,damp:0.5,f:0.20},
-    {iters:10,qcap:512,damp:0.6,f:0.30},
-    {iters:15,qcap:512,damp:0.5,f:0.55},
-    {iters:40,qcap:256,damp:0.5,exactBP:1,f:0.75},
+    {iters:15,qcap:512,damp:0.5,f:0.45},
+    {iters:40,qcap:256,damp:0.5,exactBP:1,f:0.85},
     {iters:10,qcap:512,damp:0.6,f:1.0},
   ];
   for(const att of attempts){
